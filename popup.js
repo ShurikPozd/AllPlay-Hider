@@ -118,6 +118,18 @@ async function refresh() {
   const rules = await readRules();
   renderRules(rules, tab);
 
+  const host = tab && tab.url ? new URL(tab.url).hostname : null;
+  const siteRow = $('#siteRow');
+  const siteToggle = $('#siteToggle');
+  if (host) {
+    siteRow.style.display = '';
+    $('#siteHint').textContent = host;
+    siteToggle.checked = !!(rules[host] && rules[host].paused);
+  } else {
+    siteRow.style.display = 'none';
+    siteToggle.checked = false;
+  }
+
   const st = await sendTab(tab, { type: 'aph:getState' });
   if (st) {
     paint(st.enabled);
@@ -142,6 +154,26 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (e) {}
     const tab = await getTab();
     sendTab(tab, { type: 'aph:setEnabled', enabled: on });
+  });
+
+  $('#siteToggle').addEventListener('change', async () => {
+    const tab = await getTab();
+    const host = tab && tab.url ? new URL(tab.url).hostname : null;
+    if (!host) {
+      $('#siteToggle').checked = false;
+      return;
+    }
+    const rules = await readRules();
+    const paused = $('#siteToggle').checked;
+    const rec = rules[host] || { paused: false, rules: [] };
+    rec.paused = paused;
+    if (paused || rec.rules.length) rules[host] = rec;
+    else delete rules[host];
+    try {
+      await chrome.storage.local.set({ [HOST_KEY]: rules });
+    } catch (e) {}
+    sendTab(tab, { type: 'aph:toggleHostPause', host, paused });
+    refresh();
   });
 
   $('#pickBtn').addEventListener('click', async () => {

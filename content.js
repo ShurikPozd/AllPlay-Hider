@@ -106,12 +106,12 @@
 
   function syncStyle() {
     ensureStyle();
-    const sel = new Set(activeSelectors);
     const rec = hostRules.get(rootHost);
-    if (enabled && rec && !rec.paused) rec.rules.forEach((s) => sel.add(s));
     const hostPaused = enabled && rec && rec.paused;
+    const sel = new Set(hostPaused ? [] : activeSelectors);
+    if (enabled && rec && !rec.paused) rec.rules.forEach((s) => sel.add(s));
     if (!hostPaused && enabled) sel.add('[data-aph-hide]');
-    styleEl.textContent = enabled
+    styleEl.textContent = enabled && !hostPaused
       ? [...sel].map((s) => `${s}{display:none !important}`).join('\n')
       : '';
     if (styleEl.textContent) applyVideoControls(true);
@@ -587,7 +587,7 @@
         sendResponse({ ok: true });
         break;
       case 'aph:getState':
-        sendResponse({ enabled, host: rootHost });
+        sendResponse({ enabled, host: rootHost, paused: !!(hostRules.get(rootHost) || {}).paused });
         break;
       case 'aph:enterPick':
         startPick();
@@ -600,11 +600,11 @@
         break;
       case 'aph:toggleHostPause':
         (async () => {
-          const rec = hostRules.get(msg.host);
-          if (rec) {
-            rec.paused = !!msg.paused;
-            persistHostRules().then(syncStyle);
-          }
+          const rec = hostRules.get(msg.host) || { paused: false, rules: [] };
+          rec.paused = !!msg.paused;
+          hostRules.set(msg.host, rec);
+          await persistHostRules();
+          syncStyle();
         })();
         sendResponse({ ok: true });
         break;

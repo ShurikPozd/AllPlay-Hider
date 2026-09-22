@@ -1,18 +1,53 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
   <meta charset="utf-8">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="container">
-    <h3>AllPlay Hider</h3>
-    <label class="switch">
-      <input type="checkbox" id="toggle">
-      <span class="slider round"></span>
-    </label>
-    <p id="status">Выключено</p>
-  </div>
+  <header class="head">
+    <img src="icon.png" alt="" class="logo">
+    <div class="titles">
+      <h1>AllPlay Hider</h1>
+      <span class="sub">скрытие интерфейса плеера</span>
+    </div>
+  </header>
+
+  <section class="card main">
+    <div class="row">
+      <div class="row-text">
+        <span class="lbl">Скрывать интерфейс</span>
+        <span class="hint" id="hostHint">глобально на всех сайтах</span>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="toggle">
+        <span class="slider"></span>
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <button id="pickBtn" class="btn btn-pick">
+      <span class="btn-ico">&#9670;</span> Указать элемент на странице
+    </button>
+    <div class="keys">или нажми <kbd>Ctrl</kbd><b>+</b><kbd>Shift</kbd><b>+</b><kbd>H</kbd></div>
+  </section>
+
+  <section class="card" id="rulesCard">
+    <div class="card-head">
+      <span class="lbl">Правила по сайтам</span>
+      <span class="count" id="rulesTotal">0</span>
+    </div>
+    <ul id="rulesList" class="rules"></ul>
+    <div id="rulesEmpty" class="empty">Пока пусто. На незнакомом плеере включи «Указать элемент» — правило сохранится здесь.</div>
+  </section>
+
+  <footer class="foot">
+    <span class="status" id="status">
+      <span class="dot"></span><span id="statusText">Выключено</span>
+    </span>
+  </footer>
+
   <script src="popup.js"></script>
 </body>
 </html>

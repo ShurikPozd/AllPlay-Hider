@@ -176,6 +176,13 @@ try {
   ok("безымянный блок спрятан один, соседи на месте", !s[0] && s[1] && s[2], s);
   await pickOn("[data-logo]");
   ok("логотип, не ловящий мышь, выбирается", !(await ev(p.sid, "seen(document.querySelector('[data-logo]'))")) && (await ev(p.sid, "seen(bar)")));
+  await ev(sw, "chrome.storage.local.set({aphRulesByHost:{}})"); await sleep(200);
+  await ev(p.sid, `document.body.insertAdjacentHTML('afterbegin','<div data-w="3" class="wm show" role="note" aria-hidden="true" data-state="open" style="height:20px">В</div>')`);
+  await pickOn('[data-w="3"]');
+  await ev(p.sid, `(()=>{const e=document.querySelector('[data-w="3"]');e.className='wm';e.ariaHidden='false';e.dataset.state='closed';
+    document.body.insertAdjacentHTML('beforeend','<div data-w="4" class="show" role="note" aria-hidden="true" data-state="open" style="height:20px">Г</div>')})()`);
+  s = await ev(p.sid, `[3,4].map(n=>getComputedStyle(document.querySelector('[data-w="'+n+'"]')).display)`);
+  ok("правило держится не на временном состоянии", s[0] === "none" && s[1] !== "none", s);
   await ev(sw, "chrome.storage.local.set({aphRulesByHost:{}})");
   await set(false); await pick(); await sleep(200);
   ok("при выключенном скрытии выбор не начинается", !(await ev(p.sid, "!!document.getElementById('aph-pick')")));

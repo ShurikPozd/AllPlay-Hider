@@ -8,7 +8,11 @@
     return s.replace(/(^[0-9-])|[^a-zA-Z0-9_-]/g, (c) => '\\' + c);
   };
 
+  // состояние («открыто», «активно») меняется и бывает у чужих элементов: по нему запоминать нельзя
+  const STATE = /^(is-|has-)?(true|false|yes|no|on|off|open(ed)?|closed?|active|inactive|show(n|ing)?|hide|hidden|visible|hover(ed)?|focus(ed)?|selected|disabled|enabled|playing|paused|loading|loaded|ready|fade|in|out)$/i;
+
   const isStableClass = (c) =>
+    !STATE.test(c) &&
     c.length >= 2 &&
     c.length <= 40 &&
     !/^[0-9a-f]{8,}$/i.test(c) &&
@@ -27,9 +31,9 @@
     const name = attr.name.toLowerCase();
     const val = el.getAttribute(attr.name);
     if (name.startsWith('data-aph')) return null; // наша собственная пометка
-    if (!/^(data-|aria-)/.test(name) && !['id', 'role'].includes(name)) return null;
+    if (!name.startsWith('data-') && !['id', 'aria-label'].includes(name)) return null;
     if (val == null || val === '') return null;
-    if (val.length > 60 || /^\d+$/.test(val)) return null;
+    if (STATE.test(val) || val.length > 60 || /^\d+$/.test(val)) return null;
     return {
       selector: `${el.tagName.toLowerCase()}[${cssEscape(name)}="${cssEscape(val)}"]`,
       score: 80,
@@ -68,7 +72,7 @@
         const dk = Object.keys(node.dataset).find((k) => {
           if (k.startsWith('aph')) return false;
           const v = node.dataset[k];
-          return v && v.length >= 2 && v.length <= 40 && !/^\d+$/.test(v);
+          return v && !STATE.test(v) && v.length >= 2 && v.length <= 40 && !/^\d+$/.test(v);
         });
         if (dk) {
           const attr = dk.replace(/([A-Z])/g, '-$1').toLowerCase();

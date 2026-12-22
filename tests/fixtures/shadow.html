@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>Теневой DOM</title><body style="background:#202020">
+<x-open></x-open><x-slot><video id="v2" slot="media" style="width:100%;height:100%"></video></x-slot>
+<script src="video.js"></script><script>
+const box='<style>:host{display:block;position:relative;width:720px;height:405px;margin:10px}.bb{position:absolute;left:0;right:0;bottom:0;height:50px;background:#c33}</style>';
+customElements.define('x-open',class extends HTMLElement{constructor(){super();const s=this.attachShadow({mode:'open'});s.innerHTML=box+'<video style="width:100%;height:100%"></video><div class="bb">▶ 01:10</div>';makeVideo(s.querySelector('video'))}});
+customElements.define('x-slot',class extends HTMLElement{constructor(){super();const s=this.attachShadow({mode:'open'});s.innerHTML=box+'<div style="position:absolute;inset:0"><slot name="media"></slot></div><div class="bb">▶ 02:20</div>'}});
+makeVideo(v2)
+</script>

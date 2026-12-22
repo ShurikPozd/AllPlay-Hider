@@ -26,6 +26,7 @@
   function attrCandidate(el, attr) {
     const name = attr.name.toLowerCase();
     const val = el.getAttribute(attr.name);
+    if (name.startsWith('data-aph')) return null; // наша собственная пометка
     if (!/^(data-|aria-)/.test(name) && !['id', 'role'].includes(name)) return null;
     if (val == null || val === '') return null;
     if (val.length > 60 || /^\d+$/.test(val)) return null;
@@ -60,12 +61,12 @@
     const chain = [];
     let node = el;
     while (node && node.nodeType === 1 && node.tagName !== 'BODY') {
-      chain.unshift({ tag: node.tagName.toLowerCase(), nth: (node.parentElement ? indexOf(node) : 1) + 1 });
       if (node.id && isStableId(node.id)) {
         return { anchor: '#' + cssEscape(node.id), chain, score: 92 };
       }
       if (node.dataset) {
         const dk = Object.keys(node.dataset).find((k) => {
+          if (k.startsWith('aph')) return false;
           const v = node.dataset[k];
           return v && v.length >= 2 && v.length <= 40 && !/^\d+$/.test(v);
         });
@@ -74,6 +75,7 @@
           return { anchor: `[data-${cssEscape(attr)}="${cssEscape(node.dataset[dk])}"]`, chain, score: 86 };
         }
       }
+      chain.unshift({ tag: node.tagName.toLowerCase(), nth: (node.parentElement ? indexOf(node) : 0) + 1 });
       node = node.parentElement;
     }
     return null;
@@ -103,17 +105,19 @@
     }
     if (node && node.tagName === 'HTML') steps.unshift({ tag: 'html', nth: 1 });
     const selector = steps
-      .map((s) => s.tag + (s.nth > 1 ? `:nth-of-type(${s.nth})` : ''))
+      .map((s) => s.tag === 'html' ? s.tag : `${s.tag}:nth-of-type(${s.nth})`)
       .join(' > ');
     return { selector, force: true, score: 1 };
   }
 
-  function uniquePick(cands) {
+  // только селектор, который находит ровно выбранный элемент, а не просто один какой-нибудь
+  function uniquePick(cands, el) {
     const sorted = cands.filter(Boolean).sort((a, b) => b.score - a.score);
     for (const c of sorted) {
       if (c.force) return c.selector;
       try {
-        if (document.querySelectorAll(c.selector).length === 1) return c.selector;
+        const found = document.querySelectorAll(c.selector);
+        if (found.length === 1 && found[0] === el) return c.selector;
       } catch (e) {}
     }
     const forced = sorted.find((c) => c.force);
@@ -121,7 +125,7 @@
     return null;
   }
 
-  window.selectorsFor = function (el) {
+  globalThis.selectorsFor = function (el) {
     if (!el || el.nodeType !== 1) return null;
     const cands = [];
     const idAttr = el.getAttribute('id');
@@ -152,7 +156,7 @@
         if (document.querySelectorAll(sel).length === 1) cands.push({ selector: sel, score: p.score });
       } catch (e) {}
     }
-    const pick = uniquePick(cands);
+    const pick = uniquePick(cands, el);
     if (pick) return pick;
     // гарантированный резерв: путь от <html> — всегда находится и всегда уникален
     return fullPath(el).selector;

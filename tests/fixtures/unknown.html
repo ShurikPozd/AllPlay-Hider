@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><title>Незнакомый плеер</title>
+<style>
+body{margin:0;background:#181818;color:#eee;font:16px "Segoe UI",sans-serif}
+main{width:960px;margin:20px auto}
+.a1{position:relative;width:960px;height:540px;background:#000}
+.a1 video{width:100%;height:100%;display:block}
+.b2{position:absolute;inset:0;cursor:pointer}
+.c3{position:absolute;left:0;right:0;bottom:0;height:150px;background:linear-gradient(transparent,#000c);opacity:1}
+.d4{position:absolute;left:20px;right:20px;bottom:60px;height:6px;background:#fff5}.d4 i{display:block;width:38%;height:100%;background:#e33}
+.e5{position:absolute;left:20px;bottom:14px;display:flex;gap:12px;align-items:center}
+.f6{position:absolute;right:20px;bottom:90px;padding:10px 18px;background:#fff;color:#000;border:0}
+.g7{position:absolute;left:0;right:0;top:0;padding:14px 20px;background:linear-gradient(#000a,transparent);font-size:20px}
+.z-subtitles{position:absolute;left:0;right:0;bottom:84px;text-align:center;font-size:26px;text-shadow:0 0 4px #000}
+</style>
+<main><div class="a1" id="player"><video id="v"></video>
+<div class="b2" id="layer"><div class="c3" id="grad"></div><div class="d4" id="bar"><i></i></div>
+<div class="e5" id="btns"><button>▶</button><button>🔊</button><span>08:12 / 23:40</span></div></div>
+<div class="g7" id="title">Сериал — 3 серия</div><button class="f6" id="skip">Пропустить заставку</button>
+<div class="z-subtitles" id="subs">Субтитры должны остаться</div></div>
+<h1 id="h">Описание серии</h1><p id="desc">Этот текст под плеером трогать нельзя.</p><button id="next">Следующая серия</button></main>
+<script src="video.js"></script><script>
+makeVideo(v); layer.onclick=()=>v.paused?v.play():v.pause(); bar.onclick=e=>{e.stopPropagation();window.seeked=true};
+</script>

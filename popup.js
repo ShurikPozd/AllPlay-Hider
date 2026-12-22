@@ -1,190 +1,102 @@
-// popup.js — логика попапа AllPlay Hider
-const $ = (s) => document.querySelector(s);
-const HOST_KEY = 'aphRulesByHost';
+// Окошко только пишет в хранилище — плееры во всех фреймах и вкладках узнают об этом сами.
+"use strict";
+const RULES_KEY = "aphRulesByHost";
+const $ = (id) => document.getElementById(id);
+let tab = null;
+let host = "";
 
-const state = { enabled: false };
+const isYouTube = () => /(^|\.)youtube\.com$/.test(host);
+const readRules = async () => (await chrome.storage.local.get(RULES_KEY))[RULES_KEY] || {};
+const plural = (n, one, few, many) => (n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
 
-async function getTab() {
+async function changeRules(change) {
+  const all = await readRules();
+  change(all);
+  for (const [h, r] of Object.entries(all)) if (!r.paused && !r.rules?.length) delete all[h];
+  await chrome.storage.local.set({ [RULES_KEY]: all });
+}
+
+async function render() {
+  const [{ enabled }, all] = await Promise.all([chrome.storage.sync.get("enabled"), readRules()]);
+  $("enabled").checked = Boolean(enabled);
+
+  const usable = Boolean(host) && !isYouTube();
+  $("siteRow").hidden = !usable;
+  $("site").textContent = host;
+  $("onSite").checked = Boolean(enabled) && !all[host]?.paused;
+  $("onSite").disabled = !enabled;
+  $("siteRow").classList.toggle("dim", !enabled);
+  $("pickBlock").hidden = !usable || !enabled || Boolean(all[host]?.paused);
+  $("note").hidden = usable;
+  $("note").textContent = isYouTube() ? "На YouTube полосу прогресса прячет «Сводка комментариев YouTube»" : "На этой странице плееров нет";
+
+  const list = Object.entries(all).filter(([, r]) => r.rules?.length);
+  $("rulesBlock").hidden = !list.length;
+  $("rules").replaceChildren(
+    ...list.map(([h, r]) => {
+      const row = document.createElement("div");
+      row.className = "rule";
+      const name = document.createElement("span");
+      name.className = "host";
+      name.textContent = `${h} · ${r.rules.length} ${plural(r.rules.length, "элемент", "элемента", "элементов")}`;
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "btn small";
+      back.textContent = "Вернуть";
+      back.onclick = () => changeRules((a) => a[h] && (a[h].rules = []));
+      row.append(name, back);
+      return row;
+    })
+  );
+}
+
+async function renderKeys() {
+  const names = { "toggle-controls": "Спрятать или показать", "pick-element": "Указать лишнее" };
+  const commands = (await chrome.commands.getAll()).filter((c) => names[c.name]);
+  $("keys").replaceChildren(
+    ...commands.map((c) => {
+      const row = document.createElement("div");
+      row.className = "key";
+      const combo = document.createElement("span");
+      combo.className = "combo";
+      const parts = c.shortcut ? c.shortcut.split("+") : ["не назначено"];
+      combo.append(...parts.map((p) => Object.assign(document.createElement("kbd"), { textContent: p })));
+      row.append(names[c.name], combo);
+      return row;
+    })
+  );
+}
+
+$("enabled").onchange = (e) => chrome.storage.sync.set({ enabled: e.target.checked });
+$("onSite").onchange = (e) => {
+  const paused = !e.target.checked;
+  void changeRules((a) => (a[host] = { rules: [], ...a[host], paused }));
+};
+$("pick").onclick = async () => {
   try {
-    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-    return (tabs && tabs[0]) || null;
-  } catch (e) {
-    return null;
-  }
-}
-
-async function sendTab(tab, payload) {
-  if (!tab || tab.id == null) return null;
-  try {
-    return await chrome.tabs.sendMessage(tab.id, payload);
-  } catch (e) {
-    return null;
-  }
-}
-
-async function readRules() {
-  try {
-    const r = await chrome.storage.local.get([HOST_KEY]);
-    return r[HOST_KEY] || {};
-  } catch (e) {
-    return {};
-  }
-}
-
-function paint(enabled) {
-  state.enabled = enabled;
-  $('#toggle').checked = enabled;
-  const st = $('#status');
-  st.className = 'status ' + (enabled ? 'on' : 'off');
-  $('#statusText').textContent = enabled ? 'Включено' : 'Выключено';
-}
-
-function renderRules(rules, tab) {
-  const host = tab && tab.url ? new URL(tab.url).hostname : null;
-  const list = $('#rulesList');
-  const empty = $('#rulesEmpty');
-  const total = $('#rulesTotal');
-  list.innerHTML = '';
-
-  const entries = Object.entries(rules).sort((a, b) => a[0].localeCompare(b[0]));
-  if (!entries.length) {
-    list.style.display = 'none';
-    empty.style.display = '';
-    total.textContent = '0';
-    $('#hostHint').textContent = host ? 'глобально на всех сайтах' : '…';
-    return;
-  }
-  list.style.display = '';
-  empty.style.display = 'none';
-  total.textContent = String(entries.reduce((n, [, r]) => n + r.rules.length, 0));
-  $('#hostHint').textContent = 'глобально на всех сайтах';
-
-  for (const [h, rec] of entries) {
-    const li = document.createElement('li');
-    li.className = 'rule' + (rec.paused ? ' paused' : '') + (h === host ? ' current' : '');
-
-    const row = document.createElement('div');
-    row.className = 'row';
-
-    const info = document.createElement('div');
-    info.className = 'row-text';
-    const lbl = document.createElement('span');
-    lbl.className = 'lbl';
-    lbl.textContent = h;
-    lbl.title = h;
-    if (h === host) lbl.classList.add('cur');
-    const cnt = document.createElement('span');
-    cnt.className = 'hint';
-    cnt.textContent = rec.paused
-      ? 'приостановлено'
-      : (rec.rules.length === 1 ? '1 элемент' : rec.rules.length + ' элементов');
-    info.append(lbl, cnt);
-
-    const acts = document.createElement('div');
-    acts.className = 'acts';
-
-    const pauseBtn = document.createElement('button');
-    pauseBtn.className = 'icon-btn';
-    pauseBtn.title = rec.paused ? 'Возобновить для этого сайта' : 'Приостановить для этого сайта';
-    pauseBtn.textContent = rec.paused ? '▶' : '⏸';
-    pauseBtn.addEventListener('click', () => {
-      actOnTab('aph:toggleHostPause', { host: h, paused: !rec.paused });
-      refresh();
-    });
-
-    const delBtn = document.createElement('button');
-    delBtn.className = 'icon-btn del';
-    delBtn.title = 'Скрыть элемент снова (снять правило)';
-    delBtn.textContent = '✕';
-    delBtn.addEventListener('click', () => {
-      actOnTab('aph:removeHostRules', { host: h });
-      refresh();
-    });
-
-    acts.append(pauseBtn, delBtn);
-    row.append(info, acts);
-    li.appendChild(row);
-    list.appendChild(li);
-  }
-}
-
-async function actOnTab(type, payload) {
-  const tab = await getTab();
-  if (tab) sendTab(tab, { type, ...payload });
-}
-
-async function refresh() {
-  const tab = await getTab();
-  const rules = await readRules();
-  renderRules(rules, tab);
-
-  const host = tab && tab.url ? new URL(tab.url).hostname : null;
-  const siteRow = $('#siteRow');
-  const siteToggle = $('#siteToggle');
-  if (host) {
-    siteRow.style.display = '';
-    $('#siteHint').textContent = host;
-    siteToggle.checked = !!(rules[host] && rules[host].paused);
-  } else {
-    siteRow.style.display = 'none';
-    siteToggle.checked = false;
-  }
-
-  const st = await sendTab(tab, { type: 'aph:getState' });
-  if (st) {
-    paint(st.enabled);
-  } else {
-    try {
-      const r = await chrome.storage.sync.get(['enabled']);
-      paint(!!r.enabled);
-    } catch (e) {
-      paint(false);
-    }
-  }
-}
-
-document.addEventListener('DOMContentLoaded', () => {
-  const toggle = $('#toggle');
-
-  toggle.addEventListener('change', async () => {
-    const on = toggle.checked;
-    paint(on);
-    try {
-      await chrome.storage.sync.set({ enabled: on });
-    } catch (e) {}
-    const tab = await getTab();
-    sendTab(tab, { type: 'aph:setEnabled', enabled: on });
-  });
-
-  $('#siteToggle').addEventListener('change', async () => {
-    const tab = await getTab();
-    const host = tab && tab.url ? new URL(tab.url).hostname : null;
-    if (!host) {
-      $('#siteToggle').checked = false;
-      return;
-    }
-    const rules = await readRules();
-    const paused = $('#siteToggle').checked;
-    const rec = rules[host] || { paused: false, rules: [] };
-    rec.paused = paused;
-    if (paused || rec.rules.length) rules[host] = rec;
-    else delete rules[host];
-    try {
-      await chrome.storage.local.set({ [HOST_KEY]: rules });
-    } catch (e) {}
-    sendTab(tab, { type: 'aph:toggleHostPause', host, paused });
-    refresh();
-  });
-
-  $('#pickBtn').addEventListener('click', async () => {
-    const tab = await getTab();
-    await sendTab(tab, { type: 'aph:enterPick' });
+    await chrome.tabs.sendMessage(tab.id, { type: "aph:pick" });
     window.close();
-  });
+  } catch (e) {
+    // страница открыта раньше, чем установлено или обновлено расширение
+    $("pickHint").textContent = "Страница открыта до обновления расширения";
+    $("pick").hidden = true;
+    $("reload").hidden = false;
+  }
+};
+$("reload").onclick = async () => {
+  await chrome.tabs.reload(tab.id);
+  window.close();
+};
+chrome.storage.onChanged.addListener(() => void render());
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'aph:pickDone') refresh();
-  });
-
-  refresh();
-});
+(async () => {
+  $("version").textContent = `Версия ${chrome.runtime.getManifest().version}`;
+  [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  try {
+    const u = new URL(tab.url);
+    if (/^https?:$/.test(u.protocol)) host = u.hostname;
+  } catch (e) {
+    /* служебная страница */
+  }
+  await Promise.all([render(), renderKeys()]);
+})();

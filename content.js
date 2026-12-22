@@ -1,645 +1,449 @@
-// content.js — автодетект плеера + режим «указать элемент»
+// Прячет всё, что плеер рисует поверх видео: полосу прогресса, кнопки, градиенты, «Пропустить
+// заставку», значок паузы. Картинка и субтитры остаются.
+//
+// Принцип: не искать «похожее на панель» (у каждого плеера она своя), а наоборот — внутри плеера
+// прятать ВСЁ, кроме самого видео и субтитров. Поэтому незнакомый плеер работает так же, как известный.
+//
+//  - прячем, когда видео пошло: до старта видны кнопка запуска, выбор серии и озвучки;
+//  - прячем прозрачностью, а не display:none: размеры не меняются, плеер не ломается, клавиши работают;
+//  - спрятанные кнопки не ловят мышь (случайно не перемотать), щелчок по видео по-прежнему ставит паузу;
+//  - видео кончилось или сменилось — управление возвращается само.
 (() => {
-  'use strict';
-  console.log('[AllPlay Hider] content.js loaded');
+  "use strict";
+  if (globalThis.__aph) return;
 
-  // ---------- словарь известных плееров ----------
-  const KNOWN_PLAYERS = [
-    {
-      key: 'allplay',
-      selectors: [
-        'div.allplay__controls',
-        'button.allplay__skip.allplay__skip--intro',
-        'button.allplay__skip.allplay__skip--credits',
-        'button.allplay__control.allplay__control--overlaid',
-        'button.allplay__control[data-allplay="play"]',
-      ],
-    },
-    {
-      key: 'vkvideo',
-      selectors: ['div[class*="video-embed--video-controls__videoControls"]'],
-    },
-    {
-      key: 'videojs',
-      selectors: ['.vjs-control-bar', '.vjs-big-play-button'],
-    },
-    {
-      key: 'jwplayer',
-      selectors: ['.jw-controlbar', '.jw-controls', '.jw-display-icon-container'],
-    },
-    {
-      key: 'youtube',
-      selectors: [
-        '.ytp-chrome-bottom',
-        '.ytp-gradient-bottom',
-        '.ytp-chrome-top',
-        '.ytp-gradient-top',
-        '.ytp-big-play-button',
-      ],
-    },
-    {
-      key: 'vimeo',
-      selectors: ['.vp-controls-wrap', '.vp-controls', '.vp-play-control'],
-    },
-    {
-      key: 'kaltura',
-      selectors: ['.kaltura-player .controls'],
-    },
-  ];
-
-  const PLAYER_HINT_RE = /(player|playe|video|embed|media|stream)/i;
-  const CONTROL_HINT_RE = /(play|pause|volume|seek|timeline|progress|control|scrubber|skip|replay|fullscreen)/i;
-
-  const HOST_RULES_KEY = 'aphRulesByHost';
-  const MIN_VIDEO = 80;
-
-  // ---------- состояние ----------
-  let styleEl = null;
-  let enabled = false;
-  let activeSelectors = new Set();
-  let appliedVideos = new Set();
-  let hostRules = new Map(); // host -> { paused: bool, rules: [selector] }
-  const rootHost = location.hostname;
-  let pickState = null;
-
-  // ---------- storage ----------
-  const loadSync = () =>
-    new Promise((res) => chrome.storage.sync.get(['enabled'], (r) => res(!!r.enabled)));
-
-  const loadLocal = () =>
-    new Promise((res) =>
-      chrome.storage.local.get([HOST_RULES_KEY], (r) => {
-        hostRules = new Map(Object.entries(r[HOST_RULES_KEY] || {}));
-        res();
-      })
-    );
-
-  const persistHostRules = () =>
-    new Promise((res) =>
-      chrome.storage.local.set({ [HOST_RULES_KEY]: Object.fromEntries(hostRules) }, res)
-    );
-
-  // ---------- применение ----------
-  function applyVideoControls(on) {
-    document.querySelectorAll('video').forEach((v) => {
-      if (on) {
-        if (v.__aphPrevControls === undefined) v.__aphPrevControls = v.hasAttribute('controls');
-        v.controls = false;
-      } else {
-        if (v.__aphPrevControls !== undefined) v.controls = v.__aphPrevControls;
-        v.__aphPrevControls = undefined;
-        appliedVideos.delete(v);
-      }
-    });
-  }
-
-  function ensureStyle() {
-    if (!styleEl) {
-      styleEl = document.createElement('style');
-      styleEl.id = '__aphStyle';
-      styleEl.setAttribute('type', 'text/css');
-      const host = document.head || document.documentElement;
-      if (host) host.appendChild(styleEl);
-      else styleEl = null;
+  // Адрес самой вкладки: плеер почти всегда во фрейме с другого домена, а выключают «на этом сайте»
+  const ancestors = location.ancestorOrigins;
+  const topOrigin = ancestors && ancestors.length ? ancestors[ancestors.length - 1] : location.origin;
+  const hostOf = (origin) => {
+    try {
+      return new URL(origin).hostname;
+    } catch (e) {
+      return "";
     }
-  }
+  };
+  const siteHost = hostOf(topOrigin);
+  const frameHost = location.hostname || siteHost;
+  // YouTube — забота «Сводки комментариев YouTube» (и её библиотеки, страницы расширения)
+  if (/(^|\.)youtube\.com$/.test(siteHost) || topOrigin.startsWith("chrome-extension:")) return;
 
-  function syncStyle() {
-    ensureStyle();
-    const rec = hostRules.get(rootHost);
-    const hostPaused = enabled && rec && rec.paused;
-    const sel = new Set(hostPaused ? [] : activeSelectors);
-    if (enabled && rec && !rec.paused) rec.rules.forEach((s) => sel.add(s));
-    if (!hostPaused && enabled) sel.add('[data-aph-hide]');
-    styleEl.textContent = enabled && !hostPaused
-      ? [...sel].map((s) => `${s}{display:none !important}`).join('\n')
-      : '';
-    if (styleEl.textContent) applyVideoControls(true);
-    else applyVideoControls(false);
-  }
+  const RULES_KEY = "aphRulesByHost"; // адрес → { paused, rules: [селектор] }
+  const MARK = "data-aph"; // "ctl" — спрятано и не ловит мышь; "layer" — прозрачный слой, щелчки ловит
+  const VIDEO_MARK = "data-aph-video";
+  const MIN_W = 240;
+  const MIN_H = 135;
+  const AD_MAX = 120; // секунд
 
-  // ---------- геометрия / интерактив ----------
-  const hasRange = (el) => !!el.querySelector('input[type=range]');
-  const hasInteractive = (el) =>
-    !!el.querySelector('button, input[type=range], input[type=button], [role=slider], [role=button], select') ||
-    ['BUTTON', 'SELECT', 'INPUT'].includes(el.tagName);
+  // контейнеры известных плееров: граница плеера точно здесь, даже если видео в нём с полями
+  const KNOWN_ROOTS =
+    ".allplay, .plyr, .video-js, .jwplayer, .html5-video-player, #playerjs, [id^='playerjs'], .pj-player, .playerjs, " +
+    ".shaka-video-container, .dplayer, .art-video-player, .fp-player, .flowplayer, .mejs__container, .clappr-player, [data-player], " +
+    ".vp-player-layout, .kaltura-player-container, media-player, media-controller, media-theme, vk-video-player, .videoplayer";
+  const CONTROL_RE = /(^|[\s_-])(controls?|control-?bar|progress|seek-?bar|scrubber|timeline|skip|big-?play)([\s_-]|$)/i;
+  const SUBS_RE = /(^|[\s_-])(subtitles?|subs?|captions?|cues?|libass|jassub|octopus|text-?tracks?|text-?container|danmaku|danmu)([\s_-]|$)/i;
+  const NOT_SUBS_RE = /(^|[\s_-])(btn|button|menu|settings?|toggle|icon|controls?|select|list|items?|switch|tooltip|popup|off|on)([\s_-]|$)/i;
+  const IGNORE = new Set(["SCRIPT", "STYLE", "LINK", "META", "TITLE", "TEMPLATE", "NOSCRIPT", "TRACK", "SOURCE", "BR"]);
 
-  function overlapRatio(a, b) {
-    const w = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
-    return b.width ? w / b.width : 0;
-  }
+  let enabled = false;
+  let hostRules = {};
+  let sessions = new Map(); // video → сеанс
+  const styles = new Map(); // документ или теневой корень → <style>
+  const watched = new WeakSet(); // корни, где уже слушаем события видео
 
-  function* descendants(root, maxDepth) {
-    const walk = function* (node, depth) {
-      for (const child of node.children) {
-        yield child;
-        if (depth < maxDepth) yield* walk(child, depth + 1);
-      }
-    };
-    yield* walk(root, 0);
-  }
-
-  function isWideBar(el, vRect, rRect) {
-    const r = el.getBoundingClientRect();
-    if (r.width < 10 || r.height < 8) return false;
-    const rw = overlapRatio(r, vRect);
-    const overlapV = r.top < vRect.bottom && r.bottom > vRect.top;
-    if (!overlapV || rw < 0.5) return false;
-    const maxH = Math.max(vRect.height, rRect.height) * 0.55;
-    if (r.height > maxH) return false;
+  const active = () => enabled && !hostRules[siteHost]?.paused;
+  // расширение обновилось, а вкладка старая: клавиша и окошко до этого скрипта уже не достучатся —
+  // возвращаем управление, иначе его не вернуть без обновления страницы
+  function orphaned() {
+    if (chrome.runtime?.id) return false;
+    if (enabled) {
+      enabled = false;
+      apply();
+    }
     return true;
   }
 
-  // ---------- корень плеера ----------
-  // Ищем САМЫЙ БЛИЖНИЙ контейнер, внутри которого уже есть «активная» панель
-  // управления видео. Такой подход не даёт поднять корень до огромного раздела
-  // страницы (комментарии/сайдбар) и не тратит ресурсы на сканирование всего дерева.
-  function findPlayerRoot(video, vRect) {
-    const hasHint = (el) =>
-      el !== document.body &&
-      typeof el.className === 'string' &&
-      PLAYER_HINT_RE.test(el.className);
+  // ---------- дерево «как на экране»: с теневыми корнями и слотами ----------
+  function shadowOf(el) {
+    if (el.shadowRoot) return el.shadowRoot;
+    if (!el.localName?.includes("-")) return null;
+    try {
+      const s = chrome.dom?.openOrClosedShadowRoot(el);
+      return s && !s.querySelector("slot") ? s : null; // закрытый корень со слотами наружу не разобрать
+    } catch (e) {
+      return null;
+    }
+  }
+  const flatParent = (n) => n.assignedSlot || n.parentElement || (n.getRootNode() instanceof ShadowRoot ? n.getRootNode().host : null);
+  function flatChildren(el) {
+    const s = shadowOf(el);
+    if (s) return [...s.children];
+    if (el.localName === "slot") {
+      const a = el.assignedElements();
+      if (a.length) return a;
+    }
+    return [...el.children];
+  }
 
-    // ограниченный поиск панели (дети + внуки контейнера)
-    const hasBar = (node) => {
-      const rNode = node.getBoundingClientRect();
-      for (const el of descendants(node, 3)) {
-        if (el === video) continue;
-        if (!isWideBar(el, vRect, rNode)) continue;
-        const name = `${el.className || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
-        if (hasInteractive(el) || CONTROL_HINT_RE.test(name)) return true;
+  const words = (el) => {
+    const cls = typeof el.className === "string" ? el.className : el.getAttribute("class") || "";
+    return `${el.localName} ${el.id || ""} ${cls}`.replace(/([a-z])([A-Z])/g, "$1-$2");
+  };
+
+  // ---------- где кончается плеер ----------
+  function playerRoot(video) {
+    const v = video.getBoundingClientRect();
+    const fs = document.fullscreenElement;
+    const inFrame = window !== window.top;
+    let root = null;
+    for (let n = flatParent(video), i = 0; n && i < 25; n = flatParent(n), i++) {
+      if (n === document.documentElement) break;
+      if (n === document.body) {
+        // страница-плеер во фрейме: видео занимает её целиком (хотя бы по одной стороне)
+        if (inFrame && (v.width >= innerWidth * 0.9 || v.height >= innerHeight * 0.9)) root = n;
+        break;
       }
+      const r = n.getBoundingClientRect();
+      if (!r.width || !r.height) {
+        if (!root) root = n; // display: contents или контейнер, у которого все дети absolute
+        continue;
+      }
+      // чуть больше видео: по бокам почти вплотную, снизу — место под панель
+      const fits = r.width <= v.width * 1.15 + 8 && r.height <= v.height * 1.15 + 70;
+      // весь экран: сам полноэкранный элемент и всё внутри него — плеер (поля у видео могут быть любыми)
+      const inFs = fs && fs !== document.documentElement && fs !== document.body && (n === fs || fs.contains(n));
+      if (fits || inFs || n.matches(KNOWN_ROOTS)) root = n;
+    }
+    return root;
+  }
+
+  // ---------- что оставить ----------
+  function isSubs(el) {
+    const w = words(el);
+    return SUBS_RE.test(w) && !NOT_SUBS_RE.test(w) && !el.matches("button, a, input, svg, [role='button']") && !el.querySelector("button, input, [role='button'], [class*='control'], [class*='progress']");
+  }
+  // Субтитры без имён (PlayerJS рисует их безымянными блоками): текст в нижней трети по центру,
+  // без кнопок и картинок, не время «12:30»
+  function isBareSubs(el, r, v) {
+    if (el.id || el.getAttribute("class") || r.width < 4 || r.bottom < v.top + v.height * 0.55) return false;
+    if (Math.abs(r.left + r.width / 2 - (v.left + v.width / 2)) > v.width * 0.06) return false;
+    const text = (el.textContent || "").trim();
+    if (text.length < 2 || text.length > 300 || /\d:\d\d/.test(text)) return false;
+    if (el.querySelector("svg, img, button, input, a, canvas")) return false;
+    const cs = getComputedStyle(el);
+    return cs.cursor !== "pointer" && cs.textAlign === "center";
+  }
+  const share = (r, v) => {
+    const w = Math.min(r.right, v.right) - Math.max(r.left, v.left);
+    const h = Math.min(r.bottom, v.bottom) - Math.max(r.top, v.top);
+    return w > 0 && h > 0 ? (w * h) / (v.width * v.height) : 0;
+  };
+
+  // ---------- разметка: сначала только чтение, потом запись (без лишних пересчётов страницы) ----------
+  function collect(session) {
+    const { video, root, subs } = session;
+    const v = video.getBoundingClientRect();
+    const marks = new Map(); // элемент → "ctl" | "layer"
+    const scopes = new Set([video.getRootNode()]);
+    if (!root || !v.width) return { marks, scopes };
+    const path = new Set();
+    for (let n = video; n; n = flatParent(n)) path.add(n);
+
+    // true — внутри есть то, что должно остаться видно (значит, сам элемент прозрачным делать нельзя)
+    const hide = (el) => {
+      if (IGNORE.has(el.tagName) || el.id?.startsWith("aph-")) return false;
+      if (el === video || el.tagName === "VIDEO") return true;
+      const r = el.getBoundingClientRect();
+      const part = share(r, v);
+      if ((el.tagName === "CANVAS" || el.tagName === "IFRAME") && part > 0.5) return true; // субтитры libass, вложенный плеер
+      // обёртку самого видео субтитрами не считаем, даже с классом вроде has-subtitles
+      const onPath = path.has(el);
+      if (!onPath) {
+        if (subs.has(el) || isSubs(el)) return true;
+        if (isBareSubs(el, r, v)) {
+          subs.add(el); // между репликами блок пуст — запоминаем, чтобы субтитры не мигали
+          return true;
+        }
+      }
+      if (el instanceof SVGElement) {
+        marks.set(el, "ctl");
+        scopes.add(el.getRootNode());
+        return false;
+      }
+      let keep = onPath;
+      const kids = flatChildren(el);
+      for (const k of kids) if (hide(k)) keep = true;
+      if (keep) return true;
+      // рядом с картинкой, но не поверх неё — не плеер (описание, список серий); панель под видео — плеер
+      if (r.width && r.height && !part && !CONTROL_RE.test(words(el))) {
+        for (const k of kids) if (!marks.has(k)) return true;
+        return kids.length === 0;
+      }
+      // слой во весь кадр (или обёртка вокруг такого) должен ловить щелчок — на нём пауза
+      const big = (r.width >= v.width * 0.8 && r.height >= v.height * 0.7) || kids.some((k) => marks.get(k) === "layer");
+      marks.set(el, big ? "layer" : "ctl");
+      scopes.add(el.getRootNode());
       return false;
     };
-
-    // шаг 1: ближайший предок с классовым хинтом плеера + панелью внутри
-    let node = video.parentElement;
-    for (let i = 0; i < 6 && node; i++) {
-      if (hasHint(node) && hasBar(node)) return node;
-      node = node.parentElement;
-    }
-    // шаг 2: ближайший предок, который уже содержит активную панель
-    node = video.parentElement;
-    for (let i = 0; i < 6 && node; i++) {
-      if (node !== document.body) {
-        const r = node.getBoundingClientRect();
-        if (r.width >= vRect.width * 0.6 && r.height >= vRect.height * 0.6 && hasBar(node)) {
-          return node;
-        }
-      }
-      node = node.parentElement;
-    }
-    return video.parentElement;
+    for (const k of flatChildren(root)) hide(k);
+    return { marks, scopes };
   }
 
-  // ---------- универсальный детект ----------
-  function detectGeneric(video, vRect) {
-    const root = findPlayerRoot(video, vRect);
-    if (!root) return;
-    const rRect = root.getBoundingClientRect();
-    const found = [];
-
-    for (const el of descendants(root, 4)) {
-      if (el === video) continue;
-      const r = el.getBoundingClientRect();
-      if (!isWideBar(el, vRect, rRect)) continue;
-      const name = `${el.className || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
-      const hint = CONTROL_HINT_RE.test(name);
-      if (!hasInteractive(el) && !hint) continue;
-      if (!hint && !hasRange(el)) continue;
-      found.push(el);
+  function scan(session) {
+    session.timer = 0;
+    if (orphaned()) return;
+    if (!session.video.isConnected) return stop(session);
+    const root = playerRoot(session.video);
+    if (root !== session.root) {
+      session.root = root;
+      observe(session);
     }
-
-    let bottomBars = 0;
-    for (const el of found) {
-      const r = el.getBoundingClientRect();
-      if (rRect.bottom - r.bottom <= 90) {
-        bottomBars++;
-        addSelectorFor(el);
-      }
+    const { marks, scopes } = collect(session);
+    for (const el of session.marks) {
+      if (!marks.has(el)) el.removeAttribute(MARK);
     }
-
-    // градиенты/тулбары сверху
-    for (const el of found.filter((x) => (x.getBoundingClientRect().top - rRect.top) <= 48)) {
-      addSelectorFor(el);
+    for (const [el, kind] of marks) {
+      if (el.getAttribute(MARK) !== kind) el.setAttribute(MARK, kind);
     }
-
-    // центральный big-play оверлей (только если снизу ничего не нашли)
-    if (bottomBars === 0) {
-      const vcx = vRect.left + vRect.width / 2;
-      const vcy = vRect.top + vRect.height / 2;
-      for (const el of descendants(root, 3)) {
-        const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) continue;
-        const name = `${el.className || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
-        const hint = CONTROL_HINT_RE.test(name);
-        if (!hint && !hasRange(el)) continue;
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        if (
-          Math.abs(cx - vcx) < vRect.width * 0.4 &&
-          Math.abs(cy - vcy) < vRect.height * 0.4 &&
-          (hasInteractive(el) || ['BUTTON'].includes(el.tagName))
-        ) {
-          addSelectorFor(el);
-        }
-      }
+    session.marks = new Set(marks.keys());
+    if (!session.video.hasAttribute(VIDEO_MARK)) session.video.setAttribute(VIDEO_MARK, "");
+    for (const s of scopes) {
+      ensureStyle(s);
+      if (s !== document) observeRoot(session, s);
     }
   }
-
-  function addSelectorFor(el) {
-    const sel = window.selectorsFor(el);
-    if (sel) activeSelectors.add(sel);
-  }
-
-  // ---------- PlayerJS (playerjs.io) ----------
-  // Интерфейс построен на кастомных <pjsdiv> без классов/атрибутов. Ищем
-  // абсолютно позиционированные «полосы» у нижнего края контейнера и
-  // центральный big-play оверлей — это и есть панель управления.
-  // ---------- PlayerJS (playerjs.io) ----------
-  // Интерфейс построен на кастомных <pjsdiv> без классов, и плеер часто
-  // перестраивает DOM — позиционные CSS-селекторы ненадёжны. Помечаем
-  // найденные панели атрибутом data-aph-hide; скрывает правило
-  // [data-aph-hide], а при ребилде MutationObserver переметает заново.
-  function detectPlayerJS() {
-    const root = document.querySelector('#playerjs, .pj-player, [id^="playerjs"], .playerjs');
-    if (!root) return 0;
-    const inner = root.querySelector('[id^="oframe"], video');
-    if (!inner) return 0;
-    const rRect = root.getBoundingClientRect();
-    if (!rRect.width || !rRect.height) return 0;
-    const bottomZoneY = rRect.bottom - rRect.height * 0.3;
-    const cx = rRect.left + rRect.width / 2;
-    const cy = rRect.top + rRect.height / 2;
-    const video = root.querySelector('video');
-    let count = 0;
-
-    const mark = (el) => {
-      el.setAttribute('data-aph-hide', '');
-      count++;
-    };
-    const addCandidates = () => {
-      for (const el of descendants(root, 6)) {
-        if (el === root || el === video) continue;
-        if (el.hasAttribute('data-aph-hide')) continue;
-        const cs = window.getComputedStyle(el);
-        if (cs.position !== 'absolute' && cs.position !== 'fixed') continue;
-        if (cs.visibility === 'hidden' || cs.display === 'none') continue;
-        candidates.push(el);
-      }
-    };
-
-    // 1) широкие полосы: прогресс-бар, панель снизу, градиент, центральный big-play
-    for (const el of descendants(root, 6)) {
-      if (el === root || el === video) continue;
-      const cs = window.getComputedStyle(el);
-      if (cs.position !== 'absolute' && cs.position !== 'fixed') continue;
-      if (cs.visibility === 'hidden' || cs.display === 'none') continue;
-      const r = el.getBoundingClientRect();
-      if (r.width < rRect.width * 0.5 || r.height < 6) continue;
-      if (r.height > Math.min(300, rRect.height * 0.5)) continue;
-      const nearBottom = r.top >= bottomZoneY - 6;
-      const isCenterOverlay =
-        Math.abs(r.left + r.width / 2 - cx) < rRect.width * 0.25 &&
-        Math.abs(r.top + r.height / 2 - cy) < rRect.height * 0.35 &&
-        r.width <= rRect.width * 0.6 &&
-        r.height <= 200;
-      if (nearBottom || isCenterOverlay) mark(el);
-    }
-
-    // 2) мелкие фрагменты интерфейса, растянутые по зоне панели:
-    //    кнопки, метки времени/названия, иконки (у них нет классов,
-    //    pointer-events:none, маленькие размеры — полосы их не ловят)
-    const hasPointer = (n) => {
-      const c = window.getComputedStyle(n);
-      return c.pointerEvents === 'auto' || c.cursor === 'pointer';
-    };
-    const candidates = [];
-    addCandidates();
-    for (const el of candidates) {
-      const r = el.getBoundingClientRect();
-      if (r.width < 8 || r.height < 6) continue;
-      // полноэкранные слои (видео-обёртка, оверлей) не трогаем
-      if (r.width >= rRect.width * 0.9 && r.height >= rRect.height * 0.4) continue;
-      const nearBottom = r.top >= bottomZoneY - 6;
-      const nearTop = r.bottom <= rRect.top + 60;
-      const nearCenter =
-        Math.abs(r.left + r.width / 2 - cx) < rRect.width * 0.25 &&
-        Math.abs(r.top + r.height / 2 - cy) < rRect.height * 0.35;
-      if (!nearBottom && !nearTop && !nearCenter) continue;
-      if (el.querySelector('noindex')) { mark(el); continue; } // метка времени/названия
-      if (el.querySelector('svg')) { mark(el); continue; }     // иконка/кнопка
-      if (hasPointer(el)) { mark(el); continue; }
-      let cue = false;
-      for (const d of descendants(el, 3)) {
-        if (hasPointer(d)) { cue = true; break; }
-      }
-      if (cue) { mark(el); continue; }
-      // текст в зоне панели (не в центре, чтобы не задеть субтитры)
-      const text = (el.textContent || '').trim();
-      if (text && (nearBottom || nearTop) && r.width <= rRect.width * 0.5 && r.height <= 90) {
-        mark(el);
-      }
-    }
-    return count;
-  }
-
-  function detectAll() {
-    const videos = [...document.querySelectorAll('video')];
-    const hasVideo = videos.length > 0;
-
-    if (hasVideo) {
-      for (const p of KNOWN_PLAYERS) p.selectors.forEach((s) => activeSelectors.add(s));
-    }
-
-    for (const video of videos) {
-      const vRect = video.getBoundingClientRect();
-      if (vRect.width < MIN_VIDEO || vRect.height < 20) continue;
-      appliedVideos.add(video);
-      detectGeneric(video, vRect);
-    }
-
-    detectPlayerJS();
-
-    syncStyle();
-  }
-
-  // ---------- сохранение правил ----------
-  async function saveRule(selector) {
-    const rec = hostRules.get(rootHost) || { paused: false, rules: [] };
-    if (!rec.rules.includes(selector)) rec.rules.push(selector);
-    hostRules.set(rootHost, rec);
-    await persistHostRules();
-    syncStyle();
-    chrome.runtime.sendMessage({ type: 'aph:pickDone', host: rootHost, count: rec.rules.length }).catch(() => {});
-  }
-
-  // ---------- режим «указать элемент» ----------
-  const frameHasPlayer = () => {
-    if (document.querySelector('video, #playerjs, .pj-player, [id^="playerjs"], .playerjs')) return true;
-    for (const p of KNOWN_PLAYERS) {
-      for (const s of p.selectors) {
-        try { if (document.querySelector(s)) return true; } catch (e) {}
-      }
-    }
-    return false;
+  // не чаще раза в 250 мс, сколько бы раз плеер себя ни перерисовал
+  const rescan = (session) => {
+    if (!session.timer) session.timer = setTimeout(scan, 250, session);
   };
 
-  // единый выход из пикера + синхронизация по фреймам (родителю) —
-  // чтобы Esc в одном фрейме гасил пикер и в остальных
-  let announcedExit = false;
-  const announceExitPick = () => {
-    try { window.parent.postMessage({ __aph: true, action: 'exitPick' }, '*'); } catch (e) {}
+  // счётчик времени меняет один текст по нескольку раз в секунду — это не повод размечать всё заново
+  // (безымянные блоки не пропускаем: там могут быть субтитры)
+  const matters = (m) => [...m.addedNodes].some((n) => n.nodeType === 1) || (m.addedNodes.length > 0 && !m.target.id && !m.target.className);
+  const OBSERVE = { childList: true, subtree: true };
+  function observe(session) {
+    session.mo.disconnect();
+    session.seen = new Set();
+    if (session.root) session.mo.observe(session.root, OBSERVE);
+  }
+  function observeRoot(session, scope) {
+    if (session.seen.has(scope)) return;
+    session.seen.add(scope);
+    session.mo.observe(scope, OBSERVE);
+  }
+
+  // Реклама перед серией — отдельный короткий ролик поверх основного видео (Kodik, PlayerJS).
+  // Пока он идёт, ничего не прячем: нужна кнопка «Пропустить».
+  function under(video) {
+    if (!(video.duration <= AD_MAX)) return [];
+    const r = video.getBoundingClientRect();
+    return [...video.getRootNode().querySelectorAll("video")].filter((o) => o !== video && !(o.duration <= video.duration) && share(o.getBoundingClientRect(), r) > 0.5);
+  }
+
+  // Реклама бывает и в своём фрейме внутри фрейма плеера (VPAID, Google IMA): других видео отсюда не видно
+  const adFrame = (video) => window !== window.top && window.parent !== window.top && video.duration <= AD_MAX;
+
+  const adOver = (video) => [...video.getRootNode().querySelectorAll("video")].some((o) => o !== video && !o.paused && !o.ended && under(o).includes(video));
+
+  function start(video) {
+    if (adFrame(video)) {
+      // реклама посреди серии: плеер снаружи должен показать свою кнопку «Пропустить»
+      chrome.runtime.sendMessage({ type: "aph:ad" }).catch(() => {});
+      return;
+    }
+    const main = under(video);
+    if (main.length) {
+      for (const o of main) if (sessions.has(o)) stop(sessions.get(o));
+      return;
+    }
+    if (sessions.has(video)) return rescan(sessions.get(video));
+    const r = video.getBoundingClientRect();
+    if (r.width < MIN_W || r.height < MIN_H) return;
+    if (video.muted && video.loop) return; // фоновые ролики и превью при наведении
+    const session = { video, root: null, marks: new Set(), subs: new WeakSet(), timer: 0, seen: new Set() };
+    session.mo = new MutationObserver((list) => list.some(matters) && rescan(session));
+    session.ro = new ResizeObserver(() => rescan(session));
+    session.ro.observe(video);
+    sessions.set(video, session);
+    scan(session);
+  }
+
+  function stop(session) {
+    clearTimeout(session.timer);
+    session.mo.disconnect();
+    session.ro.disconnect();
+    for (const el of session.marks) el.removeAttribute(MARK);
+    session.video.removeAttribute(VIDEO_MARK);
+    sessions.delete(session.video);
+  }
+
+  // ---------- стиль ----------
+  function css() {
+    if (!active()) return "";
+    const own = (hostRules[frameHost]?.rules || []).map((s) => `${s}{display:none!important}`);
+    return [
+      `[${MARK}]{opacity:0!important}`,
+      `[${MARK}=ctl],[${MARK}=ctl] *{pointer-events:none!important}`,
+      // встроенное управление браузера: атрибут controls не трогаем, поэтому клавиши и щелчок работают
+      `video[${VIDEO_MARK}]::-webkit-media-controls{opacity:0!important}`,
+      ...own,
+    ].join("\n");
+  }
+  function ensureStyle(scope) {
+    let el = styles.get(scope);
+    if (el?.isConnected) return;
+    el = document.createElement("style");
+    el.id = "aph-style";
+    el.textContent = css();
+    (scope === document ? document.head || document.documentElement : scope).append(el);
+    styles.set(scope, el);
+  }
+  function paint() {
+    if (active() && hostRules[frameHost]?.rules?.length) ensureStyle(document);
+    const text = css();
+    for (const [scope, el] of styles) {
+      if (el.isConnected) el.textContent = text;
+      else styles.delete(scope);
+    }
+  }
+
+  // ---------- события видео ----------
+  const isVideo = (t) => t instanceof HTMLVideoElement;
+  function listen(scope) {
+    if (watched.has(scope)) return;
+    watched.add(scope);
+    scope.addEventListener("playing", (e) => active() && isVideo(e.target) && start(e.target), true);
+    scope.addEventListener("ended", (e) => {
+      if (sessions.has(e.target)) stop(sessions.get(e.target));
+      else findLater(); // кончилась реклама, а серия под ней уже идёт
+    }, true);
+    // видео сломалось — должно быть видно сообщение плеера и «Повторить»
+    scope.addEventListener("error", (e) => sessions.has(e.target) && stop(sessions.get(e.target)), true);
+    // сменили серию: управление вернётся, если новая не пошла сама (смена качества — тоже emptied, но мигом)
+    scope.addEventListener(
+      "emptied",
+      (e) => {
+        const s = sessions.get(e.target);
+        if (s) setTimeout(() => sessions.get(s.video) === s && s.video.readyState < 2 && stop(s), 4000);
+      },
+      true
+    );
+    for (const type of ["pause", "seeking", "loadedmetadata"]) scope.addEventListener(type, (e) => sessions.has(e.target) && rescan(sessions.get(e.target)), true);
+  }
+
+  // Видео, которые уже идут (расширение включили посреди серии), и видео в теневых корнях:
+  // их события наружу не выходят, поэтому слушаем внутри корня
+  function findVideos() {
+    const visit = (scope, depth) => {
+      listen(scope);
+      for (const v of scope.querySelectorAll("video")) if (!v.ended && v.currentTime > 0 && v.readyState >= 2 && !adOver(v)) start(v);
+      if (depth > 4) return;
+      for (const el of scope.querySelectorAll("*")) {
+        if (!el.localName.includes("-")) continue;
+        const s = shadowOf(el);
+        if (s) visit(s, depth + 1);
+      }
+    };
+    visit(document, 0);
+  }
+
+  let findTimer = 0;
+  const findLater = () => {
+    if (!findTimer && active()) {
+      findTimer = setTimeout(() => {
+        findTimer = 0;
+        if (active()) findVideos();
+      }, 1000);
+    }
   };
 
-  function exitPickMode(broadcast) {
-    if (pickState) {
-      pickState.stopPick();
-      pickState = null;
-    }
-    if (broadcast && !announcedExit) {
-      announcedExit = true;
-      announceExitPick();
-    }
+  function apply() {
+    if (active()) findVideos();
+    else for (const s of [...sessions.values()]) stop(s);
+    paint();
   }
 
-  function startPick() {
-    if (pickState) return;
-    if (!frameHasPlayer()) return;
+  listen(document);
+  document.addEventListener("fullscreenchange", () => sessions.forEach(rescan));
+  // мышь будит плеер: он может достроить кнопки или показать то, чего раньше не было
+  let moved = 0;
+  document.addEventListener(
+    "pointermove",
+    () => {
+      if (!sessions.size || Date.now() - moved < 700) return;
+      moved = Date.now();
+      if (orphaned()) return;
+      sessions.forEach(rescan);
+    },
+    { capture: true, passive: true }
+  );
+  // плеер в теневом корне появился позже: ищем после действия на странице, а не следим за каждой правкой
+  document.addEventListener("pointerup", findLater, true);
+  document.addEventListener("keyup", findLater, true);
 
-    announcedExit = false;
-
-    const overlay = document.createElement('div');
-    overlay.id = '__aphPickLayer';
-    overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483647;pointer-events:none;';
-    overlay.innerHTML = `
-      <div id="__aphPickHigh" style="position:absolute;pointer-events:none;display:none;border:2px solid #7C4DFF;border-radius:6px;background:rgba(124,77,255,.16);box-sizing:border-box;"></div>
-      <div id="__aphPickTip" style="position:fixed;left:12px;top:12px;background:rgba(20,23,31,.92);color:#fff;font:13px/1.4 system-ui;padding:8px 12px;border-radius:10px;box-shadow:0 4px 20px rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.12);">
-        Кликни по панели управления, чтобы скрыть · <b>[Esc]</b> — отмена
-      </div>
-      <div id="__aphPickDlg" style="position:fixed;left:50%;top:42%;transform:translate(-50%,-50%);pointer-events:auto;background:rgba(20,23,31,.97);color:#fff;font:14px/1.5 system-ui;padding:18px 20px;border-radius:14px;box-shadow:0 10px 40px rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.14);width:340px;display:none;text-align:left;box-sizing:border-box;">
-        <div style="margin-bottom:10px;font-weight:600;font-size:15px;">Скрыть этот элемент?</div>
-        <div style="color:#aab2c4;margin-bottom:16px;word-break:break-all;font-size:12px;" id="__aphPickSelLabel"></div>
-        <div style="display:flex;gap:8px;justify-content:flex-end;">
-          <button data-act="cancel" type="button" style="flex:1;background:#2a2f3c;border:1px solid #3a4152;color:#cfd6e3;padding:8px 12px;border-radius:9px;cursor:pointer;font:inherit;">Отмена</button>
-          <button data-act="ok" type="button" style="flex:1;background:#7C4DFF;border:none;color:#fff;padding:8px 12px;border-radius:9px;cursor:pointer;font:inherit;font-weight:600;">Скрыть</button>
-        </div>
-      </div>`;
-    (document.body || document.documentElement).appendChild(overlay);
-
-    const high = overlay.querySelector('#__aphPickHigh');
-    const dlg = overlay.querySelector('#__aphPickDlg');
-    const label = overlay.querySelector('#__aphPickSelLabel');
-    const okBtn = overlay.querySelector('[data-act="ok"]');
-    const cancelBtn = overlay.querySelector('[data-act="cancel"]');
-    let pendingEl = null;
-    let pendingSel = null;
-
-    const hideHigh = () => {
-      high.style.display = 'none';
-    };
-
-    const hideDlg = () => {
-      dlg.style.display = 'none';
-      hideHigh();
-    };
-
-    const showHigh = (x, y) => {
-      if (dlg.style.display !== 'none') {
-        hideHigh();
-        return;
-      }
-      const el = document.elementFromPoint(x, y);
-      if (!el || el.closest('#__aphPickLayer')) {
-        hideHigh();
-        return;
-      }
-      const r = el.getBoundingClientRect();
-      high.style.left = r.left + 'px';
-      high.style.top = r.top + 'px';
-      high.style.width = r.width + 'px';
-      high.style.height = r.height + 'px';
-      high.style.display = 'block';
-    };
-
-    const onMove = (e) => showHigh(e.clientX, e.clientY);
-
-    // клик при просмотре страницы
-    const onScanClick = (e) => {
-      if (e.button !== 0) return;
-      if (dlg.style.display !== 'none') {
-        // диалог открыт: пропускаем клики по самому диалогу (кнопки!),
-        // остальные клики на страницу блокируем
-        if (e.target instanceof Element && e.target.closest('#__aphPickDlg')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-      e.preventDefault();
-      e.stopPropagation();
-      const el = e.target;
-      if (!el || el.nodeType !== 1) return;
-      const bar = resolveBar(el) || el;
-      pendingEl = bar;
-      pendingSel = window.selectorsFor(bar);
-      label.textContent = pendingSel ? `Селектор: ${pendingSel}` : 'Не удалось построить селектор.';
-      okBtn.style.display = pendingSel ? '' : 'none';
-      hideHigh();
-      dlg.style.display = 'block';
-    };
-
-    const onKey = (e) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (dlg.style.display !== 'none') {
-        hideDlg(); // первый Esc — закрыть диалог, продолжить выбор
-        return;
-      }
-      exitPickMode(true); // второй Esc — выйти из режима (и из всех фреймов)
-    };
-
-    okBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (pendingSel) saveRule(pendingSel);
-      hideDlg();
-      exitPickMode(true);
-    });
-
-    cancelBtn.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      hideDlg();
-    });
-
-    function stopPick() {
-      document.removeEventListener('mousemove', onMove, true);
-      document.removeEventListener('click', onScanClick, true);
-      document.removeEventListener('keydown', onKey, true);
-      overlay.remove();
-      pickState = null;
-    }
-
-    document.addEventListener('mousemove', onMove, true);
-    document.addEventListener('click', onScanClick, true);
-    document.addEventListener('keydown', onKey, true);
-
-    pickState = { overlay, stopPick };
-  }
-
-  // поднимаемся к «панели» от кликнутого элемента
-  function resolveBar(el) {
-    const annotated = el.closest('[data-aph-hide]');
-    if (annotated) return annotated;
-    let node = el;
-    for (let i = 0; i < 5 && node; i++) {
-      if (node.nodeType !== 1) return null;
-      const r = node.getBoundingClientRect();
-      if (r.width >= 200 && r.height <= r.width * 0.4 && (hasInteractive(node) || CONTROL_HINT_RE.test(String(node.className || '')))) {
-        return node;
-      }
-      node = node.parentElement;
-    }
-    return el;
-  }
-
-  // ---------- применение состояния ----------
-  function applyEnabledState() {
-    if (enabled) detectAll();
-    else syncStyle();
-  }
-
-  // ---------- отладка/тесты (управление через CDP postMessage) ----------
-  window.addEventListener('message', (e) => {
-    const d = e.data;
-    if (!d || !d.__aph) return;
+  // ---------- плашка после горячей клавиши ----------
+  function toast(text) {
+    document.getElementById("aph-toast")?.remove();
+    const host = document.createElement("div");
+    host.id = "aph-toast";
+    host.style.cssText =
+      "all:initial!important;display:block!important;position:fixed!important;inset:0 0 auto 0!important;width:auto!important;height:0!important;overflow:visible!important;border:0!important;background:none!important;pointer-events:none!important;z-index:2147483647!important";
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+      div { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); box-sizing: border-box;
+        width: max-content; max-width: calc(100vw - 32px); padding: 11px 22px; border-radius: 22px;
+        background: rgba(28, 28, 30, .92); box-shadow: 0 8px 30px rgba(0, 0, 0, .4), inset 0 0 0 1px rgba(255, 255, 255, .08);
+        color: #f1f1f1; font: 500 16px/22px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; text-align: center; }
+      @media (min-width: 1600px) { div { zoom: 1.15; } }`);
+    const root = host.attachShadow({ mode: "open" });
+    root.adoptedStyleSheets = [sheet];
+    const pill = document.createElement("div");
+    pill.setAttribute("role", "status");
+    pill.textContent = text;
+    root.append(pill);
+    (document.body || document.documentElement).append(host);
     try {
-      if (d.action === 'enable') {
-        enabled = !!d.value;
-        chrome.storage.sync.set({ enabled });
-        applyEnabledState();
-      } else if (d.action === 'scan') {
-        detectAll();
-      } else if (d.action === 'enterPick') {
-        startPick();
-      } else if (d.action === 'getState') {
-        e.source.postMessage(
-          { __aph: true, action: 'state', enabled, host: rootHost, selectors: [...activeSelectors] },
-          '*'
-        );
-      } else if (d.action === 'exitPick') {
-        exitPickMode(true);
-      }
-    } catch (err) {
-      console.warn('[AllPlay Hider] aph bridge error', err);
+      host.popover = "manual"; // верхний слой: видно и на весь экран
+      host.showPopover();
+    } catch (e) {
+      /* останется по z-index */
     }
-  });
+    setTimeout(() => host.remove(), 1400);
+  }
 
-  // ---------- сообщения ----------
-  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg || typeof msg !== 'object') return;
-    switch (msg.type) {
-      case 'aph:setEnabled':
-        enabled = !!msg.enabled;
-        chrome.storage.sync.set({ enabled });
-        applyEnabledState();
-        sendResponse({ ok: true });
-        break;
-      case 'aph:getState':
-        sendResponse({ enabled, host: rootHost, paused: !!(hostRules.get(rootHost) || {}).paused });
-        break;
-      case 'aph:enterPick':
-        startPick();
-        sendResponse({ ok: true });
-        break;
-      case 'aph:removeHostRules':
-        hostRules.delete(msg.host);
-        persistHostRules().then(syncStyle);
-        sendResponse({ ok: true });
-        break;
-      case 'aph:toggleHostPause':
-        (async () => {
-          const rec = hostRules.get(msg.host) || { paused: false, rules: [] };
-          rec.paused = !!msg.paused;
-          hostRules.set(msg.host, rec);
-          await persistHostRules();
-          syncStyle();
-        })();
-        sendResponse({ ok: true });
-        break;
-    }
-    return true;
-  });
-
+  // ---------- настройки: окошко и горячая клавиша пишут в хранилище, все фреймы читают ----------
+  const hasPlayer = () => [...document.querySelectorAll("video")].some((v) => v.getBoundingClientRect().width >= MIN_W) || sessions.size > 0;
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'sync' && changes.enabled) {
-      enabled = !!changes.enabled.newValue;
-      applyEnabledState();
-    }
-    if (area === 'local' && changes[HOST_RULES_KEY]) {
-      hostRules = new Map(Object.entries(changes[HOST_RULES_KEY].newValue || {}));
-      syncStyle();
-    }
+    const was = active();
+    if (area === "sync" && changes.enabled) enabled = Boolean(changes.enabled.newValue);
+    else if (area === "local" && changes[RULES_KEY]) hostRules = changes[RULES_KEY].newValue || {};
+    else return;
+    const player = hasPlayer();
+    apply();
+    if (was !== active() && player && !document.hidden) toast(active() ? "Управление плеером скрыто" : "Управление плеером видно");
   });
 
-  // ---------- init ----------
-  const init = async () => {
-    enabled = await loadSync();
-    await loadLocal();
-    if (document.head) ensureStyle();
-    detectAll();
+  chrome.runtime.onMessage.addListener((m) => {
+    if (m?.type === "aph:ad") for (const s of [...sessions.values()]) if (s.video.paused) stop(s);
+  });
 
-    let mTimer = null;
-    new MutationObserver(() => {
-      if (mTimer) return;
-      mTimer = setTimeout(() => {
-        mTimer = null;
-        if (!enabled) return;
-        detectAll();
-      }, 400);
-    }).observe(document.documentElement, { childList: true, subtree: true });
-  };
+  async function init() {
+    const [s, l] = await Promise.all([chrome.storage.sync.get("enabled"), chrome.storage.local.get(RULES_KEY)]);
+    enabled = Boolean(s.enabled);
+    hostRules = l[RULES_KEY] || {};
+    apply();
+  }
 
-  init();
+  async function saveRule(selector) {
+    const all = (await chrome.storage.local.get(RULES_KEY))[RULES_KEY] || {};
+    const rec = all[frameHost] || { paused: false, rules: [] };
+    if (!rec.rules.includes(selector)) rec.rules.push(selector);
+    all[frameHost] = rec;
+    await chrome.storage.local.set({ [RULES_KEY]: all });
+  }
+
+  // есть ли внутри видео или фрейм (и в теневых корнях) — такое «Указать лишнее» прятать не даёт
+  const holdsVideo = (el) => el.matches("video, iframe") || flatChildren(el).some(holdsVideo) || [...sessions.keys()].some((v) => el.contains(v));
+
+  globalThis.__aph = { saveRule, holdsVideo, active, toast, MARK };
+  void init();
 })();

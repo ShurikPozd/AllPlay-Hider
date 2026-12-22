@@ -1,42 +1,35 @@
 {
   "manifest_version": 3,
   "name": "AllPlay Hider",
-  "version": "1.1.0",
-  "description": "Скрывает элементы управления любых видеоплееров: автодетект + режим «указать элемент»",
+  "version": "2.0.2",
+  "description": "Прячет полосу прогресса и всё управление в видеоплеерах на любых сайтах. Остаются картинка и субтитры.",
   "author": "ShurikPozd",
   "homepage_url": "https://github.com/ShurikPozd/AllPlay-Hider",
-  "permissions": ["activeTab", "storage"],
+  "permissions": ["activeTab", "storage", "alarms"],
   "commands": {
+    "toggle-controls": {
+      "suggested_key": { "default": "Alt+Shift+V" },
+      "description": "Спрятать или показать управление плеером"
+    },
     "pick-element": {
-      "suggested_key": {
-        "default": "Ctrl+Shift+H"
-      },
-      "description": "Режим «указать элемент» на странице"
+      "suggested_key": { "default": "Ctrl+Shift+H" },
+      "description": "Указать лишнее на странице"
     }
   },
   "action": {
     "default_popup": "popup.html",
     "default_title": "AllPlay Hider",
-    "default_icon": {
-      "16": "icon.png",
-      "48": "icon.png",
-      "128": "icon.png"
-    }
+    "default_icon": { "16": "icons/16.png", "24": "icons/24.png", "32": "icons/32.png", "48": "icons/48.png" }
   },
-  "icons": {
-    "16": "icon.png",
-    "48": "icon.png",
-    "128": "icon.png"
-  },
-  "background": {
-    "service_worker": "background.js"
-  },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "background": { "service_worker": "background.js" },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["selection.js", "content.js"],
+      "js": ["selection.js", "content.js", "picker.js"],
       "run_at": "document_idle",
-      "all_frames": true
+      "all_frames": true,
+      "match_origin_as_fallback": true
     }
   ]
 }

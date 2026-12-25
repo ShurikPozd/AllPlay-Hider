@@ -26,7 +26,8 @@
         padding: 11px 22px; border-radius: 22px; background: rgba(28, 28, 30, .94); color: #f1f1f1; text-align: center;
         box-shadow: 0 8px 30px rgba(0, 0, 0, .4), inset 0 0 0 1px rgba(255, 255, 255, .08);
         font: 500 16px/24px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
-      kbd { display: inline-block; padding: 0 8px; border: 1px solid rgba(255, 255, 255, .28); border-radius: 6px; font: inherit; font-size: 14px; }`);
+      kbd { display: inline-block; padding: 0 8px; border: 1px solid rgba(255, 255, 255, .28); border-radius: 6px; font: inherit; font-size: 14px; }
+      .esc { white-space: nowrap; }`);
     root.adoptedStyleSheets = [sheet];
     const frame = document.createElement("div");
     frame.className = "frame";
@@ -38,7 +39,10 @@
       bar.className = "bar";
       const esc = document.createElement("kbd");
       esc.textContent = "Esc";
-      bar.append("Щёлкните по тому, что спрятать. ", esc, " — отмена");
+      const cancel = document.createElement("span"); // «Esc — отмена» не разрывается переносом
+      cancel.className = "esc";
+      cancel.append(esc, " — отмена");
+      bar.append("Щёлкните по тому, что спрятать. ", cancel);
       root.append(bar);
     }
     (document.body || document.documentElement).append(host);

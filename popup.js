@@ -36,34 +36,63 @@ async function render() {
 
   const list = Object.entries(all).filter(([, r]) => r.rules?.length);
   $("rulesBlock").hidden = !list.length;
-  $("rules").replaceChildren(
-    ...list.map(([h, r]) => {
-      const row = document.createElement("div");
-      row.className = "rule";
-      const name = document.createElement("span");
-      name.className = "host";
-      name.textContent = `${h} · ${r.rules.length} ${plural(r.rules.length, "элемент", "элемента", "элементов")}`;
-      const back = document.createElement("button");
-      back.type = "button";
-      back.className = "btn small";
-      back.textContent = "Вернуть";
-      back.onclick = () => changeRules((a) => a[h] && (a[h].rules = []));
-      row.append(name, back);
-      return row;
-    })
-  );
+  renderRules(list);
+  fitScroll();
 }
+
+// Строки не пересоздаём: иначе при любом изменении настроек терялся бы фокус
+const rows = new Map(); // адрес → строка
+function renderRules(list) {
+  const box = $("rules");
+  const at = [...rows.values()].findIndex((row) => row.contains(document.activeElement));
+  const hosts = new Set(list.map(([h]) => h));
+  for (const [h, row] of rows) {
+    if (hosts.has(h)) continue;
+    row.remove();
+    rows.delete(h);
+  }
+  for (const [h, r] of list) {
+    if (!rows.has(h)) {
+      rows.set(h, ruleRow(h));
+      box.append(rows.get(h));
+    }
+    rows.get(h).querySelector(".count").textContent = `${r.rules.length} ${plural(r.rules.length, "элемент", "элемента", "элементов")}`;
+  }
+  // строку с фокусом убрали («Вернуть») — фокус переходит на соседнюю
+  if (at >= 0 && document.activeElement === document.body) [...rows.values()][Math.min(at, rows.size - 1)]?.querySelector("button").focus();
+}
+
+function ruleRow(h) {
+  const row = document.createElement("div");
+  row.className = "rule";
+  const name = document.createElement("span");
+  name.className = "host";
+  const count = document.createElement("span");
+  count.className = "count";
+  name.append(`${h}\u00a0· `, count);
+  const back = document.createElement("button");
+  back.type = "button";
+  back.className = "btn small";
+  back.textContent = "Вернуть";
+  back.onclick = () => changeRules((a) => a[h] && (a[h].rules = []));
+  row.append(name, back);
+  return row;
+}
+
+const fitScroll = () => $("main").classList.toggle("scroll", $("main").scrollHeight > $("main").clientHeight);
 
 async function renderKeys() {
   const names = { "toggle-controls": "Спрятать или показать", "pick-element": "Указать лишнее" };
-  const commands = (await chrome.commands.getAll()).filter((c) => names[c.name]);
+  const all = await chrome.commands.getAll();
+  const commands = Object.keys(names).map((n) => all.find((c) => c.name === n)).filter(Boolean);
   $("keys").replaceChildren(
     ...commands.map((c) => {
       const row = document.createElement("div");
       row.className = "key";
       const combo = document.createElement("span");
       combo.className = "combo";
-      const parts = c.shortcut ? c.shortcut.split("+") : ["не назначено"];
+      // на Mac Chrome отдаёт знаки слитно: «⌥⇧V»
+      const parts = c.shortcut ? c.shortcut.match(/[⌃⌥⇧⌘]|[^⌃⌥⇧⌘+]+/g) : ["не назначено"];
       combo.append(...parts.map((p) => Object.assign(document.createElement("kbd"), { textContent: p })));
       row.append(names[c.name], combo);
       return row;
@@ -86,6 +115,7 @@ $("pick").onclick = async () => {
     $("pickHint").textContent = "Страница открыта до обновления расширения";
     $("pick").hidden = true;
     $("reload").hidden = false;
+    $("reload").focus();
   }
 };
 $("reload").onclick = async () => {
@@ -104,4 +134,6 @@ chrome.storage.onChanged.addListener(() => void render());
     /* служебная страница */
   }
   await Promise.all([render(), renderKeys()]);
+  new ResizeObserver(fitScroll).observe($("main"));
+  requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("ready")));
 })();

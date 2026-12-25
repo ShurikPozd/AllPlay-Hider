@@ -295,6 +295,18 @@ try {
       ok("«Вернуть» убирает правило", await ev(sw, "chrome.storage.local.get('aphRulesByHost').then(r=>!r.aphRulesByHost['player.example'])"));
     }
     if (scheme === "light") {
+      const many = "Object.fromEntries(Array.from({length:14},(_,i)=>['site'+i+'.example',{paused:false,rules:['#a']}]))";
+      await ev(sw, `chrome.storage.local.set({aphRulesByHost:${many}})`); await sleep(200);
+      ok("длинный список: одна прокрутка под шапкой, вбок не вылезает", await ev(sid, "main.scrollHeight>main.clientHeight && document.documentElement.scrollHeight<=600 && main.scrollWidth<=main.clientWidth && Math.round(380-embeds.getBoundingClientRect().right)===16"));
+      await b.send("Emulation.setDeviceMetricsOverride", { width: 380, height: 400, deviceScaleFactor: 1, mobile: false }, sid); await sleep(100);
+      ok("низкое окошко: поперечной прокрутки нет", await ev(sid, "document.documentElement.clientHeight===innerHeight && innerHeight===400"));
+      await b.send("Emulation.setDeviceMetricsOverride", { width: 380, height: 600, deviceScaleFactor: 2, mobile: false }, sid); await sleep(100);
+      await ev(sid, "main.scrollTop=200;document.querySelectorAll('.rule button')[5].focus({preventScroll:true})");
+      await ev(sw, `chrome.storage.local.set({aphRulesByHost:{...${many},'new.example':{paused:false,rules:['#b']}}})`); await sleep(200);
+      ok("обновление списка не сбивает фокус и прокрутку", await ev(sid, "main.scrollTop===200 && document.activeElement===document.querySelectorAll('.rule button')[5] && document.querySelectorAll('.rule').length===15"));
+      await ev(sid, "document.activeElement.click()"); await sleep(200);
+      ok("после «Вернуть» фокус на соседней строке", await ev(sid, "document.activeElement===document.querySelectorAll('.rule button')[5] && document.querySelectorAll('.rule').length===14"));
+      ok("клавиши Mac — каждая своей плашкой", (await ev(sid, "chrome.commands.getAll=async()=>[{name:'pick-element',shortcut:'⌥⇧E'}];renderKeys().then(()=>[...document.querySelectorAll('kbd')].map(k=>k.textContent).join(' '))")) === "⌥ ⇧ E");
       // во вкладке нет нашего скрипта: предлагаем обновить её, и кнопка обновляет именно её
       await ev(sid, "chrome.tabs.sendMessage = async () => { throw new Error('нет скрипта'); }; chrome.tabs.reload = async (n) => { window.reloaded = n; }; window.close = () => {}; pick.click()"); await sleep(200);
       ok("старая вкладка: вместо выбора кнопка «Обновить страницу»", await ev(sid, "document.getElementById('pick').hidden && !document.getElementById('reload').hidden"));

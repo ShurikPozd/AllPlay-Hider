@@ -146,11 +146,20 @@ try {
     await ev(yt, "v.play()"); await sleep(900);
     s = await ev(yt, parts);
     ok("во вставке YouTube управление видно", s.bar && s.time && !(await ev(yt, "!!document.querySelector('[data-aph]')")), s);
+    await ev(sw, "chrome.storage.sync.set({embeds:true})"); await sleep(600);
+    s = await ev(yt, parts);
+    ok("включили «И во вставках YouTube» — спрятано", !s.bar && !s.time && s.subs, s);
+    await ev(sw, "chrome.storage.sync.set({embeds:false})"); await sleep(500);
+    s = await ev(yt, parts);
+    ok("выключили — снова видно", s.bar && s.time, s);
   }
   await b.send("Page.navigate", { url: "https://www.google.com/unknown.html" }, p.sid); await sleep(1200);
   await ev(p.sid, SEEN);
   await ev(p.sid, "v.play()"); await sleep(700);
   ok("в поиске Google управление видно", await ev(p.sid, "location.host==='www.google.com' && !v.paused && seen(bar)"));
+  await ev(sw, "chrome.storage.sync.set({embeds:true})"); await sleep(600);
+  ok("в поиске Google — тоже по переключателю", !(await ev(p.sid, "seen(bar)")));
+  await ev(sw, "chrome.storage.sync.set({embeds:false})"); await sleep(300);
   await p.close();
 
   console.log("— реклама перед серией");
@@ -265,7 +274,7 @@ try {
     const { targetId } = await b.send("Target.createTarget", { url: "about:blank" });
     const sid = await find((t) => t.targetId === targetId);
     await b.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] }, sid);
-    await b.send("Emulation.setDeviceMetricsOverride", { width: 380, height: 460, deviceScaleFactor: 2, mobile: false }, sid);
+    await b.send("Emulation.setDeviceMetricsOverride", { width: 380, height: 600, deviceScaleFactor: 2, mobile: false }, sid);
     // окошко открыто отдельной вкладкой — подставляем сайт вместо самого окошка
     await b.send("Page.enable", {}, sid);
     await b.send("Page.addScriptToEvaluateOnNewDocument", { source: "chrome.tabs && (chrome.tabs.query = async () => [{ id: 1, url: 'https://anime.example/serial/3' }])" }, sid);
@@ -273,9 +282,13 @@ try {
     await b.send("Page.navigate", { url: `chrome-extension://${id}/popup.html` }, sid); await sleep(700);
     const h = await ev(sid, "document.documentElement.scrollHeight");
     await b.send("Emulation.setDeviceMetricsOverride", { width: 380, height: h, deviceScaleFactor: 2, mobile: false }, sid);
+    ok(`${scheme}: окошко с одним правилом — без прокрутки (до 600)`, h <= 600, h);
     ok(`${scheme}: сайт и правило показаны, вбок не вылезает`, await ev(sid, "site.textContent==='anime.example' && !!document.querySelector('.rule') && document.documentElement.scrollWidth<=380"));
     await shot(sid, "popup-" + scheme);
     if (scheme === "dark") {
+      await ev(sid, "embeds.click()"); await sleep(200);
+      ok("переключатель вставок сохраняется", await ev(sw, "chrome.storage.sync.get('embeds').then(r=>r.embeds===true)"));
+      await ev(sid, "embeds.click()"); await sleep(200);
       await ev(sid, "onSite.click()"); await sleep(200);
       ok("переключатель сайта сохраняется", await ev(sw, "chrome.storage.local.get('aphRulesByHost').then(r=>r.aphRulesByHost['anime.example']?.paused)"));
       await ev(sid, "document.querySelector('.rule button').click()"); await sleep(200);

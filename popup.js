@@ -18,18 +18,21 @@ async function changeRules(change) {
 }
 
 async function render() {
-  const [{ enabled }, all] = await Promise.all([chrome.storage.sync.get("enabled"), readRules()]);
+  const [{ enabled, embeds }, all] = await Promise.all([chrome.storage.sync.get(["enabled", "embeds"]), readRules()]);
   $("enabled").checked = Boolean(enabled);
+  $("embeds").checked = Boolean(enabled && embeds);
+  $("embeds").disabled = !enabled;
+  $("embedsRow").classList.toggle("dim", !enabled);
 
-  const usable = Boolean(host) && !isYouTube() && !isGoogle();
+  const usable = Boolean(host) && !isYouTube() && (!isGoogle() || Boolean(embeds));
   $("siteRow").hidden = !usable;
   $("site").textContent = host;
   $("onSite").checked = Boolean(enabled) && !all[host]?.paused;
   $("onSite").disabled = !enabled;
   $("siteRow").classList.toggle("dim", !enabled);
   $("pickBlock").hidden = !usable || !enabled || Boolean(all[host]?.paused);
-  $("note").hidden = usable;
-  $("note").textContent = isYouTube() ? "На YouTube полосу прогресса прячет «Сводка комментариев YouTube»" : isGoogle() ? "В поиске Google управление видео всегда видно" : "На этой странице плееров нет";
+  $("note").hidden = usable || isGoogle(); // про Google — в подписи переключателя
+  $("note").textContent = isYouTube() ? "На YouTube полосу прогресса прячет «Сводка комментариев YouTube»" : "На этой странице плееров нет";
 
   const list = Object.entries(all).filter(([, r]) => r.rules?.length);
   $("rulesBlock").hidden = !list.length;
@@ -69,6 +72,7 @@ async function renderKeys() {
 }
 
 $("enabled").onchange = (e) => chrome.storage.sync.set({ enabled: e.target.checked });
+$("embeds").onchange = (e) => chrome.storage.sync.set({ embeds: e.target.checked });
 $("onSite").onchange = (e) => {
   const paused = !e.target.checked;
   void changeRules((a) => (a[host] = { rules: [], ...a[host], paused }));

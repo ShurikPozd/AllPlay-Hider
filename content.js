@@ -25,10 +25,11 @@
   const siteHost = hostOf(topOrigin);
   const frameHost = location.hostname || siteHost;
   // YouTube — забота «Сводки комментариев YouTube» (и её библиотеки, страницы расширения).
-  // Ролик YouTube, вставленный на другой сайт, и видео в поиске Google обычно просто пролистывают —
-  // полоса прогресса там нужна.
   const YOUTUBE = /(^|\.)youtube(-nocookie)?\.com$/;
-  if (YOUTUBE.test(siteHost) || YOUTUBE.test(frameHost) || /^(www\.)?google\.[a-z.]+$/.test(siteHost) || topOrigin.startsWith("chrome-extension:")) return;
+  if (YOUTUBE.test(siteHost) || topOrigin.startsWith("chrome-extension:")) return;
+  // Ролик YouTube, вставленный на другой сайт, и видео в поиске Google обычно просто пролистывают —
+  // полоса прогресса там видна, пока в окошке не включено «И во вставках YouTube».
+  const embed = YOUTUBE.test(frameHost) || /^(www\.)?google\.[a-z.]+$/.test(siteHost);
 
   const RULES_KEY = "aphRulesByHost"; // адрес → { paused, rules: [селектор] }
   const MARK = "data-aph"; // "ctl" — спрятано и не ловит мышь; "layer" — прозрачный слой, щелчки ловит
@@ -48,12 +49,13 @@
   const IGNORE = new Set(["SCRIPT", "STYLE", "LINK", "META", "TITLE", "TEMPLATE", "NOSCRIPT", "TRACK", "SOURCE", "BR"]);
 
   let enabled = false;
+  let embeds = false; // «И во вставках YouTube»
   let hostRules = {};
   let sessions = new Map(); // video → сеанс
   const styles = new Map(); // документ или теневой корень → <style>
   const watched = new WeakSet(); // корни, где уже слушаем события видео
 
-  const active = () => enabled && !hostRules[siteHost]?.paused;
+  const active = () => enabled && (!embed || embeds) && !hostRules[siteHost]?.paused;
   // расширение обновилось, а вкладка старая: клавиша и окошко до этого скрипта уже не достучатся —
   // возвращаем управление, иначе его не вернуть без обновления страницы
   function orphaned() {
@@ -417,8 +419,10 @@
   const hasPlayer = () => [...document.querySelectorAll("video")].some((v) => v.getBoundingClientRect().width >= MIN_W) || sessions.size > 0;
   chrome.storage.onChanged.addListener((changes, area) => {
     const was = active();
-    if (area === "sync" && changes.enabled) enabled = Boolean(changes.enabled.newValue);
-    else if (area === "local" && changes[RULES_KEY]) hostRules = changes[RULES_KEY].newValue || {};
+    if (area === "sync" && (changes.enabled || changes.embeds)) {
+      if (changes.enabled) enabled = Boolean(changes.enabled.newValue);
+      if (changes.embeds) embeds = Boolean(changes.embeds.newValue);
+    } else if (area === "local" && changes[RULES_KEY]) hostRules = changes[RULES_KEY].newValue || {};
     else return;
     const player = hasPlayer();
     apply();
@@ -430,8 +434,9 @@
   });
 
   async function init() {
-    const [s, l] = await Promise.all([chrome.storage.sync.get("enabled"), chrome.storage.local.get(RULES_KEY)]);
+    const [s, l] = await Promise.all([chrome.storage.sync.get(["enabled", "embeds"]), chrome.storage.local.get(RULES_KEY)]);
     enabled = Boolean(s.enabled);
+    embeds = Boolean(s.embeds);
     hostRules = l[RULES_KEY] || {};
     apply();
   }

@@ -6,6 +6,7 @@ let tab = null;
 let host = "";
 
 const isYouTube = () => /(^|\.)youtube\.com$/.test(host);
+const isGoogle = () => /^(www\.)?google\.[a-z.]+$/.test(host);
 const readRules = async () => (await chrome.storage.local.get(RULES_KEY))[RULES_KEY] || {};
 const plural = (n, one, few, many) => (n % 10 === 1 && n % 100 !== 11 ? one : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
 
@@ -20,7 +21,7 @@ async function render() {
   const [{ enabled }, all] = await Promise.all([chrome.storage.sync.get("enabled"), readRules()]);
   $("enabled").checked = Boolean(enabled);
 
-  const usable = Boolean(host) && !isYouTube();
+  const usable = Boolean(host) && !isYouTube() && !isGoogle();
   $("siteRow").hidden = !usable;
   $("site").textContent = host;
   $("onSite").checked = Boolean(enabled) && !all[host]?.paused;
@@ -28,7 +29,7 @@ async function render() {
   $("siteRow").classList.toggle("dim", !enabled);
   $("pickBlock").hidden = !usable || !enabled || Boolean(all[host]?.paused);
   $("note").hidden = usable;
-  $("note").textContent = isYouTube() ? "На YouTube полосу прогресса прячет «Сводка комментариев YouTube»" : "На этой странице плееров нет";
+  $("note").textContent = isYouTube() ? "На YouTube полосу прогресса прячет «Сводка комментариев YouTube»" : isGoogle() ? "В поиске Google управление видео всегда видно" : "На этой странице плееров нет";
 
   const list = Object.entries(all).filter(([, r]) => r.rules?.length);
   $("rulesBlock").hidden = !list.length;

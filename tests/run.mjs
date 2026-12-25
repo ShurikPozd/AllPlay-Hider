@@ -124,6 +124,35 @@ try {
   await shot(p.sid, "framed-after");
   await p.close();
 
+  console.log("— ролик YouTube на чужом сайте и видео в поиске Google");
+  p = await open("framed.html");
+  // вместо настоящих YouTube и Google — те же страницы-плееры под их адресами
+  b.on((m) => {
+    if (m.method !== "Fetch.requestPaused") return;
+    const name = new URL(m.params.request.url).pathname.split("/").pop();
+    let body = "";
+    try { body = readFileSync(join(HERE, "fixtures", name)).toString("base64"); } catch (e) { /* нет такого файла */ }
+    b.send("Fetch.fulfillRequest", { requestId: m.params.requestId, responseCode: body ? 200 : 404, responseHeaders: [{ name: "content-type", value: name.endsWith(".js") ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8" }], body }, m.sessionId).catch(() => {});
+  });
+  await b.send("Fetch.enable", { patterns: [{ urlPattern: "https://www.youtube.com/*" }, { urlPattern: "https://www.google.com/*" }] });
+  {
+    await ev(p.sid, "f.src='https://www.youtube.com/embed/pjs.html'");
+    // адрес фрейма меняется уже после подключения — спрашиваем у него самого
+    let yt;
+    for (let i = 0; i < 40 && !yt; i++, await sleep(100)) for (const [sid, t] of targets) if (t.type === "iframe" && (await ev(sid, "location.host").catch(() => "")) === "www.youtube.com") yt = sid;
+    if (!yt) throw new Error("вставка YouTube не открылась");
+    await sleep(900);
+    await ev(yt, SEEN);
+    await ev(yt, "v.play()"); await sleep(900);
+    s = await ev(yt, parts);
+    ok("во вставке YouTube управление видно", s.bar && s.time && !(await ev(yt, "!!document.querySelector('[data-aph]')")), s);
+  }
+  await b.send("Page.navigate", { url: "https://www.google.com/unknown.html" }, p.sid); await sleep(1200);
+  await ev(p.sid, SEEN);
+  await ev(p.sid, "v.play()"); await sleep(700);
+  ok("в поиске Google управление видно", await ev(p.sid, "location.host==='www.google.com' && !v.paused && seen(bar)"));
+  await p.close();
+
   console.log("— реклама перед серией");
   p = await open("unknown.html");
   await ev(p.sid, `(async()=>{const a=document.createElement('video');a.id='ad';a.style.cssText='position:absolute;inset:0;width:100%;height:100%';player.append(a);a.muted=true;a.src=await shortClip();

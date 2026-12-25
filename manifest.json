@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AllPlay Hider",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "description": "Прячет полосу прогресса и всё управление в видеоплеерах на любых сайтах. Остаются картинка и субтитры.",
   "author": "ShurikPozd",
   "homepage_url": "https://github.com/ShurikPozd/AllPlay-Hider",

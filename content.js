@@ -24,8 +24,11 @@
   };
   const siteHost = hostOf(topOrigin);
   const frameHost = location.hostname || siteHost;
-  // YouTube — забота «Сводки комментариев YouTube» (и её библиотеки, страницы расширения)
-  if (/(^|\.)youtube\.com$/.test(siteHost) || topOrigin.startsWith("chrome-extension:")) return;
+  // YouTube — забота «Сводки комментариев YouTube» (и её библиотеки, страницы расширения).
+  // Ролик YouTube, вставленный на другой сайт, и видео в поиске Google обычно просто пролистывают —
+  // полоса прогресса там нужна.
+  const YOUTUBE = /(^|\.)youtube(-nocookie)?\.com$/;
+  if (YOUTUBE.test(siteHost) || YOUTUBE.test(frameHost) || /^(www\.)?google\.[a-z.]+$/.test(siteHost) || topOrigin.startsWith("chrome-extension:")) return;
 
   const RULES_KEY = "aphRulesByHost"; // адрес → { paused, rules: [селектор] }
   const MARK = "data-aph"; // "ctl" — спрятано и не ловит мышь; "layer" — прозрачный слой, щелчки ловит
